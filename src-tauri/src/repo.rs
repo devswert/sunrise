@@ -2520,6 +2520,63 @@ pub fn delete_category(conn: &Connection, id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Todas las categorías, **archivadas incluidas**, en el orden de
+/// `list_categories`. Solo la usa el MCP para poder desarchivar: la app no
+/// dibuja lo archivado en ninguna parte.
+pub fn list_categories_with_archived(conn: &Connection) -> Result<Vec<Category>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, parent_id, name, color, position, archived FROM categories
+         ORDER BY COALESCE(parent_id, id), position, id",
+    )?;
+    let rows = stmt.query_map([], Category::from_row)?.collect();
+    rows
+}
+
+pub fn get_category(conn: &Connection, id: i64) -> Result<Option<Category>> {
+    conn.query_row(
+        "SELECT id, parent_id, name, color, position, archived FROM categories WHERE id=?1",
+        [id],
+        Category::from_row,
+    )
+    .optional()
+}
+
+/// Archiva o desarchiva. No toca las tareas: una tarea con un channel archivado
+/// lo conserva en `category_id` y simplemente se dibuja sin `#tag`, igual que
+/// lo haría con uno que no se encuentra. Es lo que permite desarchivar sin
+/// perder la clasificación.
+pub fn set_category_archived(conn: &Connection, id: i64, archived: bool) -> Result<()> {
+    conn.execute(
+        "UPDATE categories SET archived=?2 WHERE id=?1",
+        params![id, archived],
+    )?;
+    Ok(())
+}
+
+/// Cambia de padre un channel y lo deja **al final** de los hijos del padre
+/// nuevo, con la misma cuenta que `create_category`. Mover al mismo padre no
+/// hace nada: no es una forma de reordenar.
+pub fn move_category(conn: &Connection, id: i64, parent_id: Option<i64>) -> Result<()> {
+    let current: Option<i64> = conn.query_row(
+        "SELECT parent_id FROM categories WHERE id=?1",
+        [id],
+        |r| r.get(0),
+    )?;
+    if current == parent_id {
+        return Ok(());
+    }
+    let position: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(position), -1) + 1 FROM categories WHERE parent_id IS ?1",
+        params![parent_id],
+        |r| r.get(0),
+    )?;
+    conn.execute(
+        "UPDATE categories SET parent_id=?2, position=?3 WHERE id=?1",
+        params![id, parent_id, position],
+    )?;
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Objectives
 // ---------------------------------------------------------------------------

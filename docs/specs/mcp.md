@@ -75,6 +75,11 @@ se pruebe en memoria.
 | `list_backlog` | `list_backlog` | solo lectura |
 | `get_task` (`id`) | `get_live_task` | solo lectura |
 | `list_channels` | `list_categories` | solo lectura |
+| `list_contexts` (`include_archived`) | `list_categories_with_archived` | solo lectura |
+| `create_context` (`name`, `color`) | `create_category` sin padre | escribe, no destructiva, **no** idempotente (la segunda da error) |
+| `update_context` (`id`, `name`, `color`, `archived`) | `update_category` / `set_category_archived` | escribe, no destructiva, idempotente |
+| `create_channel` (`name`, `context_id`, `color`) | `create_category` con padre | escribe, no destructiva, **no** idempotente (la segunda da error) |
+| `update_channel` (`id`, `name`, `context_id`, `color`, `archived`) | `update_category` / `move_category` / `set_category_archived` | escribe, no destructiva, idempotente |
 | `create_task` | `create_task` | escribe, no destructiva |
 | `update_task` | `update_task` | escribe, no destructiva, idempotente |
 | `move_task` (`id`, `date` o null) | `move_task` con índice `i64::MAX` = al final | escribe, no destructiva, idempotente |
@@ -108,6 +113,32 @@ se pruebe en memoria.
   así), hora `HH:MM` (normalizada a dos dígitos), prioridad `P1`–`P5` en
   MAYÚSCULAS, estimado de 1 a 1440 minutos, título no vacío y de hasta 300
   caracteres, channel existente, rango de hasta 62 días. Un rechazo no escribe nada.
+- **Contextos y channels** son la misma tabla de dos niveles (§3.3): el contexto es
+  la raíz, el channel su hijo. **Una tarea no tiene contexto propio**: lleva un solo
+  `category_id`, y su contexto se deriva (`parent_id ?? id`). Por eso la vista de la
+  tarea trae `context` de solo lectura y no hay `context_id` en `create_task` ni en
+  `update_task`: escribirlo sería cambiarle el channel. Para dejar una tarea en un
+  contexto sin channel se usa el id del contexto como `channel_id`, como en la app.
+  - **No se borran desde el MCP: se archivan** (`archived`), y la columna que la app
+    nunca escribía ahora sí se usa. Lo archivado sale de `list_categories`, así que
+    desaparece de la app y de los pickers; **las tareas conservan su `category_id`** y
+    se dibujan sin `#tag` hasta que se desarchiva. La app no tiene UI para
+    desarchivar: solo `update_context` / `update_channel` con `archived: false`, tras
+    verlo con `list_contexts` y `include_archived`.
+  - **Un contexto con channels activos no se archiva**, ni un channel se desarchiva
+    (o se crea) dentro de un contexto archivado: el hijo quedaría sin padre visible y
+    `list_channels` lo mostraría como si fuera un contexto.
+  - **Nombres únicos entre hermanos**, sin distinguir mayúsculas y contando los
+    archivados; el error trae el id existente. Las skills que crean channels en cada
+    corrida no pueden ir llenando la lista de duplicados.
+  - **`update_channel` con `context_id` lo mueve con sus tareas**, al final de los
+    channels del destino. Solo entre contextos activos, y solo channels: un contexto
+    no se vuelve hijo (serían tres niveles).
+  - **El color se valida contra la paleta** (`PALETTE` en `tools.rs`, espejo de
+    `src/lib/palette.ts`, atado por un test que lee ese archivo). Sin color, un
+    contexto nace `lavender` (como la fila de alta de Configs) y un channel hereda el
+    de su contexto. El nombre va sin `#`, no vacío y de hasta 60 caracteres.
+  - Las ediciones validan todo antes de escribir y escriben en una transacción.
 - **Los errores vuelven como resultado de la tool** (`isError: true`) con texto en
   español, no como error de protocolo: así el modelo puede explicarle al usuario
   qué hacer.

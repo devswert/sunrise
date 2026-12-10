@@ -104,7 +104,8 @@ pub struct CreateTaskParams {
     /// Tiempo estimado en minutos.
     #[serde(default)]
     pub estimated_minutes: Option<i64>,
-    /// Id del channel (sale de `list_channels`).
+    /// Id del channel (sale de `list_channels`). Su contexto viene con él: para
+    /// dejar la tarea en un contexto sin channel, usa el id del contexto.
     #[serde(default)]
     pub channel_id: Option<i64>,
     /// Prioridad: P1 es lo más urgente y P5 lo que puede esperar. Sin prioridad si no viene.
@@ -132,7 +133,8 @@ pub struct UpdateTaskParams {
     /// Minutos estimados, o null para quitar el estimado.
     #[serde(default, deserialize_with = "double_option")]
     pub estimated_minutes: Option<Option<i64>>,
-    /// Id del channel, o null para dejarla sin channel.
+    /// Id del channel, o null para dejarla sin channel. El contexto de la tarea
+    /// cambia con él: es el padre del channel, o el channel mismo si es un contexto.
     #[serde(default, deserialize_with = "double_option")]
     pub channel_id: Option<Option<i64>>,
     /// P1 a P5, o null para dejarla sin prioridad.
@@ -175,6 +177,9 @@ struct TaskView {
     priority: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     channel: Option<ChannelView>,
+    /// De solo lectura: sale del channel. Cambiarlo es cambiar el channel.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context: Option<ContextRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
     notes: Option<String>,
     /// `MANUAL` o `CALENDAR`. Las de calendario no se editan por acá.
@@ -201,6 +206,17 @@ struct ChannelView {
     name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     parent: Option<String>,
+    /// El contexto de la tarea que lo lleva: el padre, o él mismo si es raíz.
+    #[serde(skip)]
+    context: Option<ContextRef>,
+}
+
+/// El contexto de una tarea, **derivado** de su channel (`parent_id ?? id`).
+/// No es un campo propio: una tarea tiene un solo `category_id` (§3.3).
+#[derive(Debug, Clone, Serialize)]
+struct ContextRef {
+    id: i64,
+    name: String,
 }
 
 /// Los channels activos por id, con el nombre del padre resuelto.
@@ -210,9 +226,14 @@ fn channels(conn: &Connection) -> Result<HashMap<i64, ChannelView>, String> {
     Ok(all
         .into_iter()
         .map(|c| {
+            let root = c.parent_id.unwrap_or(c.id);
             let view = ChannelView {
                 id: c.id,
                 parent: c.parent_id.and_then(|p| names.get(&p).cloned()),
+                context: names.get(&root).map(|name| ContextRef {
+                    id: root,
+                    name: name.clone(),
+                }),
                 name: c.name,
             };
             (c.id, view)
@@ -222,6 +243,7 @@ fn channels(conn: &Connection) -> Result<HashMap<i64, ChannelView>, String> {
 
 fn view(task: Task, channels: &HashMap<i64, ChannelView>) -> TaskView {
     let is_calendar = task.source == "CALENDAR";
+    let channel = task.category_id.and_then(|id| channels.get(&id).cloned());
     TaskView {
         id: task.id,
         title: task.title,
@@ -231,7 +253,8 @@ fn view(task: Task, channels: &HashMap<i64, ChannelView>) -> TaskView {
         estimated_minutes: task.estimated_minutes,
         tracked_minutes: task.actual_seconds / 60,
         priority: task.priority,
-        channel: task.category_id.and_then(|id| channels.get(&id).cloned()),
+        context: channel.as_ref().and_then(|c| c.context.clone()),
+        channel,
         notes: task.notes.filter(|n| !n.trim().is_empty()),
         source: task.source,
         meeting: is_calendar.then_some(MeetingView {
@@ -824,6 +847,384 @@ fn local_day(tz: chrono_tz::Tz, rfc: &str) -> String {
         .unwrap_or_else(|_| rfc.to_string())
 }
 
+// ---------------------------------------------------------------------------
+// Contextos y channels: la tabla `categories` de dos niveles (§3.3)
+// ---------------------------------------------------------------------------
+
+/// El nombre más largo de un contexto o channel. Es un `#tag` de card: uno largo
+/// no cabe en ninguna parte de la app.
+const MAX_CATEGORY_NAME_CHARS: usize = 60;
+/// El color de un contexto o channel nuevo sin color: el mismo que propone la
+/// fila de alta de Configs.
+const DEFAULT_CATEGORY_COLOR: &str = "lavender";
+
+/// Los colores válidos de `categories.color`: espejo de `PALETTE` en
+/// `src/lib/palette.ts`, y lo vigila un test que lee ese archivo. Un token que
+/// no está ahí no da error en la app: deja un punto transparente (§3.3).
+const PALETTE: &[&str] = &[
+    "rose", "apricot", "peach", "amber", "butter", "khaki", "olive", "lime", "sage", "fern",
+    "mint", "seafoam", "jade", "aqua", "mist", "ice", "teal", "azure", "sky", "periwinkle",
+    "lavender", "mauve", "lilac", "orchid",
+];
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[schemars(transform = no_defaults)]
+pub struct ListContextsParams {
+    /// true para incluir los contextos y channels archivados (para desarchivarlos).
+    #[serde(default)]
+    pub include_archived: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(transform = no_defaults)]
+pub struct CreateContextParams {
+    /// Nombre del contexto, sin #.
+    pub name: String,
+    /// Color de la paleta de sunrise (rose, apricot, sky, lavender, mint…). Lavender si no viene.
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(transform = no_defaults)]
+pub struct UpdateContextParams {
+    /// El id del contexto (sale de `list_contexts`).
+    pub id: i64,
+    /// Nombre nuevo.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Color nuevo, de la paleta de sunrise.
+    #[serde(default)]
+    pub color: Option<String>,
+    /// true lo archiva (deja de aparecer en la app); false lo desarchiva. Para
+    /// archivarlo no puede tener channels activos: archívalos o muévelos antes.
+    #[serde(default)]
+    pub archived: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(transform = no_defaults)]
+pub struct CreateChannelParams {
+    /// Nombre del channel, sin #.
+    pub name: String,
+    /// Id del contexto donde va (sale de `list_contexts`).
+    pub context_id: i64,
+    /// Color de la paleta de sunrise. Si no viene, el de su contexto.
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(transform = no_defaults)]
+pub struct UpdateChannelParams {
+    /// El id del channel (sale de `list_channels`).
+    pub id: i64,
+    /// Nombre nuevo.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Id del contexto al que se mueve; queda al final de sus channels. Sus
+    /// tareas se mueven con él.
+    #[serde(default)]
+    pub context_id: Option<i64>,
+    /// Color nuevo, de la paleta de sunrise.
+    #[serde(default)]
+    pub color: Option<String>,
+    /// true lo archiva (deja de aparecer en la app y en los pickers; sus tareas lo
+    /// conservan y lo recuperan al desarchivarlo); false lo desarchiva.
+    #[serde(default)]
+    pub archived: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+struct ChannelItem {
+    id: i64,
+    name: String,
+    color: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    archived: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct ContextView {
+    id: i64,
+    name: String,
+    color: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    archived: bool,
+    channels: Vec<ChannelItem>,
+}
+
+/// Un channel como lo devuelven `create_channel` y `update_channel`.
+#[derive(Debug, Serialize)]
+struct ChannelDetail {
+    id: i64,
+    name: String,
+    color: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    archived: bool,
+    context: ContextRef,
+}
+
+fn category_name(raw: &str) -> Result<String, String> {
+    let n = raw.trim().trim_start_matches('#').trim();
+    if n.is_empty() {
+        return Err("El nombre no puede quedar vacío.".into());
+    }
+    if n.chars().count() > MAX_CATEGORY_NAME_CHARS {
+        return Err(format!(
+            "El nombre tiene más de {MAX_CATEGORY_NAME_CHARS} caracteres."
+        ));
+    }
+    Ok(n.to_string())
+}
+
+fn color(raw: &str) -> Result<String, String> {
+    let c = raw.trim().to_lowercase();
+    if PALETTE.contains(&c.as_str()) {
+        Ok(c)
+    } else {
+        Err(format!(
+            "El color «{raw}» no está en la paleta de sunrise: usa uno de {}.",
+            PALETTE.join(", ")
+        ))
+    }
+}
+
+/// Rechaza un nombre que ya usa un hermano (mismo padre), sin distinguir
+/// mayúsculas y **contando los archivados**: las skills que crean channels en
+/// cada corrida no pueden ir llenando la lista de duplicados. El error trae el
+/// id que ya existe, para que el modelo lo use en vez de crear otro.
+fn unique_name(
+    conn: &Connection,
+    parent_id: Option<i64>,
+    name: &str,
+    except: Option<i64>,
+) -> Result<(), String> {
+    let all = repo::list_categories_with_archived(conn).map_err(db_err)?;
+    let clash = all.iter().find(|c| {
+        c.parent_id == parent_id
+            && Some(c.id) != except
+            && c.name.to_lowercase() == name.to_lowercase()
+    });
+    match clash {
+        None => Ok(()),
+        Some(c) => {
+            let what = if parent_id.is_some() { "un channel" } else { "un contexto" };
+            let archived = if c.archived { ", archivado" } else { "" };
+            Err(format!("Ya existe {what} «{}» (id {}{archived}).", c.name, c.id))
+        }
+    }
+}
+
+/// Un contexto (categoría raíz), archivado o no.
+fn context(conn: &Connection, id: i64) -> Result<Category, String> {
+    match repo::get_category(conn, id).map_err(db_err)? {
+        Some(c) if c.parent_id.is_none() => Ok(c),
+        Some(_) => Err(format!(
+            "El id {id} es un channel, no un contexto. Usa list_contexts para ver los contextos."
+        )),
+        None => Err(format!(
+            "No existe un contexto con id {id}. Usa list_contexts para ver los que hay."
+        )),
+    }
+}
+
+/// Un contexto donde se puede poner un channel: además, activo.
+fn active_context(conn: &Connection, id: i64) -> Result<Category, String> {
+    let c = context(conn, id)?;
+    if c.archived {
+        return Err(format!(
+            "El contexto «{}» está archivado: desarchívalo con update_context antes.",
+            c.name
+        ));
+    }
+    Ok(c)
+}
+
+/// Un channel de verdad: una categoría con padre, archivada o no.
+fn child_channel(conn: &Connection, id: i64) -> Result<Category, String> {
+    match repo::get_category(conn, id).map_err(db_err)? {
+        Some(c) if c.parent_id.is_some() => Ok(c),
+        Some(c) => Err(format!(
+            "«{}» es un contexto, no un channel: se edita con update_context.",
+            c.name
+        )),
+        None => Err(format!(
+            "No existe un channel con id {id}. Usa list_channels para ver los que hay."
+        )),
+    }
+}
+
+fn context_view(ctx: &Category, all: &[Category], include_archived: bool) -> ContextView {
+    ContextView {
+        id: ctx.id,
+        name: ctx.name.clone(),
+        color: ctx.color.clone(),
+        archived: ctx.archived,
+        channels: all
+            .iter()
+            .filter(|c| c.parent_id == Some(ctx.id) && (include_archived || !c.archived))
+            .map(|c| ChannelItem {
+                id: c.id,
+                name: c.name.clone(),
+                color: c.color.clone(),
+                archived: c.archived,
+            })
+            .collect(),
+    }
+}
+
+fn context_result(conn: &Connection, id: i64) -> ToolResult {
+    let all = repo::list_categories_with_archived(conn).map_err(db_err)?;
+    let ctx = all
+        .iter()
+        .find(|c| c.id == id)
+        .ok_or_else(|| format!("No existe un contexto con id {id}."))?;
+    to_json(&context_view(ctx, &all, ctx.archived))
+}
+
+fn channel_result(conn: &Connection, id: i64) -> ToolResult {
+    let ch = child_channel(conn, id)?;
+    let parent = context(conn, ch.parent_id.unwrap_or(ch.id))?;
+    to_json(&ChannelDetail {
+        id: ch.id,
+        name: ch.name,
+        color: ch.color,
+        archived: ch.archived,
+        context: ContextRef {
+            id: parent.id,
+            name: parent.name,
+        },
+    })
+}
+
+/// Los contextos con sus channels, en el orden de Configs.
+pub fn list_contexts(conn: &Connection, p: ListContextsParams) -> ToolResult {
+    let include_archived = p.include_archived.unwrap_or(false);
+    let all = repo::list_categories_with_archived(conn).map_err(db_err)?;
+    let contexts: Vec<ContextView> = all
+        .iter()
+        .filter(|c| c.parent_id.is_none() && (include_archived || !c.archived))
+        .map(|c| context_view(c, &all, include_archived))
+        .collect();
+    to_json(&contexts)
+}
+
+pub fn create_context(conn: &Connection, p: CreateContextParams) -> ToolResult {
+    let name = category_name(&p.name)?;
+    let color = match p.color.as_deref() {
+        Some(c) => color(c)?,
+        None => DEFAULT_CATEGORY_COLOR.to_string(),
+    };
+    unique_name(conn, None, &name, None)?;
+    let created = repo::create_category(conn, None, &name, &color).map_err(db_err)?;
+    context_result(conn, created.id)
+}
+
+/// Renombra, recolorea, archiva o desarchiva un contexto. Todo se valida antes de
+/// escribir nada: un rechazo no deja un cambio a medias.
+pub fn update_context(conn: &Connection, p: UpdateContextParams) -> ToolResult {
+    let ctx = context(conn, p.id)?;
+    let name = p.name.as_deref().map(category_name).transpose()?;
+    let color = p.color.as_deref().map(color).transpose()?;
+    if let Some(n) = &name {
+        unique_name(conn, None, n, Some(ctx.id))?;
+    }
+    if p.archived == Some(true) && !ctx.archived {
+        let active: Vec<String> = repo::list_categories(conn)
+            .map_err(db_err)?
+            .into_iter()
+            .filter(|c| c.parent_id == Some(ctx.id))
+            .map(|c| format!("{} (id {})", c.name, c.id))
+            .collect();
+        if !active.is_empty() {
+            return Err(format!(
+                "«{}» todavía tiene channels activos: {}. Archívalos o muévelos a otro \
+                 contexto con update_channel antes.",
+                ctx.name,
+                active.join(", ")
+            ));
+        }
+    }
+    // Las escrituras van juntas: un error de la base a mitad no deja medio cambio.
+    let tx = conn.unchecked_transaction().map_err(db_err)?;
+    if name.is_some() || color.is_some() {
+        repo::update_category(
+            &tx,
+            ctx.id,
+            name.as_deref().unwrap_or(&ctx.name),
+            color.as_deref().unwrap_or(&ctx.color),
+        )
+        .map_err(db_err)?;
+    }
+    if let Some(a) = p.archived {
+        repo::set_category_archived(&tx, ctx.id, a).map_err(db_err)?;
+    }
+    tx.commit().map_err(db_err)?;
+    context_result(conn, ctx.id)
+}
+
+pub fn create_channel(conn: &Connection, p: CreateChannelParams) -> ToolResult {
+    let name = category_name(&p.name)?;
+    let parent = active_context(conn, p.context_id)?;
+    let color = match p.color.as_deref() {
+        Some(c) => color(c)?,
+        None => parent.color.clone(),
+    };
+    unique_name(conn, Some(parent.id), &name, None)?;
+    let created = repo::create_category(conn, Some(parent.id), &name, &color).map_err(db_err)?;
+    channel_result(conn, created.id)
+}
+
+/// Renombra, recolorea, mueve de contexto, archiva o desarchiva un channel. Igual
+/// que `update_context`, valida todo antes de escribir.
+pub fn update_channel(conn: &Connection, p: UpdateChannelParams) -> ToolResult {
+    let ch = child_channel(conn, p.id)?;
+    let current_parent = ch.parent_id.unwrap_or(ch.id);
+    let name = p.name.as_deref().map(category_name).transpose()?;
+    let color = p.color.as_deref().map(color).transpose()?;
+    let target = match p.context_id {
+        Some(id) => active_context(conn, id)?.id,
+        None => current_parent,
+    };
+    // Desarchivar un channel de un contexto archivado lo dejaría huérfano en la
+    // app: se ve el hijo y no el padre.
+    let ends_archived = p.archived.unwrap_or(ch.archived);
+    if !ends_archived && target == current_parent {
+        let parent = context(conn, current_parent)?;
+        if parent.archived {
+            return Err(format!(
+                "Su contexto «{}» está archivado: desarchívalo con update_context o mueve el \
+                 channel a otro con context_id.",
+                parent.name
+            ));
+        }
+    }
+    let final_name = name.clone().unwrap_or_else(|| ch.name.clone());
+    if name.is_some() || target != current_parent {
+        unique_name(conn, Some(target), &final_name, Some(ch.id))?;
+    }
+
+    let tx = conn.unchecked_transaction().map_err(db_err)?;
+    if name.is_some() || color.is_some() {
+        repo::update_category(
+            &tx,
+            ch.id,
+            &final_name,
+            color.as_deref().unwrap_or(&ch.color),
+        )
+        .map_err(db_err)?;
+    }
+    if target != current_parent {
+        repo::move_category(&tx, ch.id, Some(target)).map_err(db_err)?;
+    }
+    if let Some(a) = p.archived {
+        repo::set_category_archived(&tx, ch.id, a).map_err(db_err)?;
+    }
+    tx.commit().map_err(db_err)?;
+    channel_result(conn, ch.id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1334,5 +1735,307 @@ mod tests {
         let c = conn();
         let id = calendar_task(&c, "2026-10-15");
         assert!(delete_task(&c, TaskIdParams { id }).is_ok());
+    }
+
+    // --- Contextos y channels ------------------------------------------------
+
+    fn new_context(c: &Connection, name: &str) -> i64 {
+        let out = create_context(c, CreateContextParams { name: name.into(), color: None }).unwrap();
+        json(&out)["id"].as_i64().unwrap()
+    }
+
+    fn new_channel(c: &Connection, name: &str, context_id: i64) -> i64 {
+        let out = create_channel(
+            c,
+            CreateChannelParams { name: name.into(), context_id, color: None },
+        )
+        .unwrap();
+        json(&out)["id"].as_i64().unwrap()
+    }
+
+    fn upd_channel(c: &Connection, raw: &str) -> ToolResult {
+        update_channel(c, serde_json::from_str(raw).unwrap())
+    }
+
+    fn upd_context(c: &Connection, raw: &str) -> ToolResult {
+        update_context(c, serde_json::from_str(raw).unwrap())
+    }
+
+    #[test]
+    fn la_paleta_es_la_misma_que_la_de_la_app() {
+        let ts = include_str!("../../../src/lib/palette.ts");
+        let start = ts.find("export const PALETTE = [").unwrap();
+        let body = &ts[start..ts[start..].find("] as const").unwrap() + start];
+        let front: Vec<&str> = body
+            .split('"')
+            .enumerate()
+            .filter(|(i, _)| i % 2 == 1)
+            .map(|(_, s)| s)
+            .collect();
+        assert_eq!(front, PALETTE);
+    }
+
+    #[test]
+    fn crear_un_contexto_y_un_channel_dentro() {
+        let c = conn();
+        let out = json(
+            &create_context(&c, CreateContextParams { name: " #Roadmap ".into(), color: Some("Mint".into()) })
+                .unwrap(),
+        );
+        assert_eq!(out["name"], "Roadmap", "sin # ni espacios");
+        assert_eq!(out["color"], "mint");
+        assert_eq!(out["channels"].as_array().unwrap().len(), 0);
+        let ctx = out["id"].as_i64().unwrap();
+
+        let ch = json(
+            &create_channel(&c, CreateChannelParams { name: "okr-1".into(), context_id: ctx, color: None })
+                .unwrap(),
+        );
+        assert_eq!(ch["context"]["id"], ctx);
+        assert_eq!(ch["color"], "mint", "sin color hereda el del contexto");
+
+        let list = json(&list_contexts(&c, ListContextsParams::default()).unwrap());
+        let found = list.as_array().unwrap().iter().find(|x| x["id"] == ctx).unwrap();
+        assert_eq!(found["channels"][0]["name"], "okr-1");
+        // Y list_channels lo muestra con su padre, como a los demás.
+        let chans = json(&list_channels(&c).unwrap());
+        let mine = chans.as_array().unwrap().iter().find(|x| x["id"] == ch["id"]).unwrap();
+        assert_eq!(mine["parent"], "Roadmap");
+    }
+
+    #[test]
+    fn crear_rechaza_nombres_repetidos_y_valores_invalidos() {
+        let c = conn();
+        let ctx = new_context(&c, "Frentes");
+        let ch = new_channel(&c, "Operación", ctx);
+
+        let err = create_context(&c, CreateContextParams { name: "frentes".into(), color: None })
+            .unwrap_err();
+        assert!(err.contains(&format!("id {ctx}")), "{err}");
+        let err = create_channel(
+            &c,
+            CreateChannelParams { name: "OPERACIÓN".into(), context_id: ctx, color: None },
+        )
+        .unwrap_err();
+        assert!(err.contains(&format!("id {ch}")), "{err}");
+
+        assert!(create_context(&c, CreateContextParams { name: " # ".into(), color: None }).is_err());
+        assert!(create_context(&c, CreateContextParams { name: "x".repeat(61), color: None }).is_err());
+        assert!(create_context(&c, CreateContextParams { name: "Otro".into(), color: Some("#ff0000".into()) })
+            .unwrap_err()
+            .contains("paleta"));
+        // El contexto tiene que ser una raíz que exista.
+        assert!(create_channel(&c, CreateChannelParams { name: "y".into(), context_id: ch, color: None })
+            .unwrap_err()
+            .contains("no un contexto"));
+        assert!(create_channel(&c, CreateChannelParams { name: "y".into(), context_id: 999, color: None })
+            .is_err());
+
+        let count: i64 = c
+            .query_row("SELECT COUNT(*) FROM categories WHERE name IN ('Otro', 'y')", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0, "un rechazo no escribe nada");
+    }
+
+    #[test]
+    fn el_mismo_nombre_en_otro_contexto_si_entra() {
+        let c = conn();
+        let a = new_context(&c, "A");
+        let b = new_context(&c, "B");
+        new_channel(&c, "reviews", a);
+        assert!(create_channel(&c, CreateChannelParams { name: "reviews".into(), context_id: b, color: None })
+            .is_ok());
+    }
+
+    #[test]
+    fn editar_un_channel_lo_renombra_y_lo_mueve_con_sus_tareas() {
+        let c = conn();
+        let a = new_context(&c, "A");
+        let b = new_context(&c, "B");
+        let first_in_b = new_channel(&c, "primero", b);
+        let ch = new_channel(&c, "pap", a);
+        let task = json(
+            &create_task(
+                &c,
+                CreateTaskParams {
+                    title: "t".into(),
+                    date: None,
+                    time: None,
+                    estimated_minutes: None,
+                    channel_id: Some(ch),
+                    priority: None,
+                    notes: None,
+                },
+            )
+            .unwrap(),
+        );
+        assert_eq!(task["context"]["id"], a, "el contexto sale del channel");
+
+        let out = json(&upd_channel(&c, &format!(r#"{{"id": {ch}, "name": "PAP", "context_id": {b}}}"#)).unwrap());
+        assert_eq!(out["name"], "PAP");
+        assert_eq!(out["context"]["id"], b);
+        let moved = repo::get_category(&c, ch).unwrap().unwrap();
+        let first = repo::get_category(&c, first_in_b).unwrap().unwrap();
+        assert!(moved.position > first.position, "queda al final del contexto nuevo");
+
+        let t = json(&get_task(&c, TaskIdParams { id: task["id"].as_i64().unwrap() }).unwrap());
+        assert_eq!(t["channel"]["parent"], "B");
+        assert_eq!(t["context"]["name"], "B", "la tarea se fue con su channel");
+    }
+
+    #[test]
+    fn editar_un_channel_valida_antes_de_escribir() {
+        let c = conn();
+        let a = new_context(&c, "A");
+        let x = new_channel(&c, "x", a);
+        new_channel(&c, "y", a);
+        let b = new_context(&c, "B");
+        new_channel(&c, "x", b);
+
+        // Choca con un hermano: ni el color se escribe.
+        assert!(upd_channel(&c, &format!(r#"{{"id": {x}, "name": "Y", "color": "rose"}}"#)).is_err());
+        // Moverlo a donde ya hay uno con su nombre.
+        assert!(upd_channel(&c, &format!(r#"{{"id": {x}, "context_id": {b}}}"#)).is_err());
+        assert!(upd_channel(&c, &format!(r#"{{"id": {x}, "color": "rojo"}}"#)).is_err());
+        assert!(upd_channel(&c, &format!(r#"{{"id": {x}, "context_id": {x}}}"#)).is_err());
+        let still = repo::get_category(&c, x).unwrap().unwrap();
+        assert_eq!((still.name.as_str(), still.color.as_str(), still.parent_id), ("x", "lavender", Some(a)));
+
+        // Un contexto no se edita como channel.
+        assert!(upd_channel(&c, &format!(r#"{{"id": {a}, "name": "Z"}}"#))
+            .unwrap_err()
+            .contains("update_context"));
+        assert!(upd_channel(&c, r#"{"id": 999, "name": "Z"}"#).unwrap_err().contains("999"));
+    }
+
+    #[test]
+    fn archivar_un_channel_lo_saca_de_la_app_sin_tocar_sus_tareas() {
+        let c = conn();
+        let a = new_context(&c, "A");
+        let ch = new_channel(&c, "viejo", a);
+        let id = json(
+            &create_task(
+                &c,
+                CreateTaskParams {
+                    title: "t".into(),
+                    date: None,
+                    time: None,
+                    estimated_minutes: None,
+                    channel_id: Some(ch),
+                    priority: None,
+                    notes: None,
+                },
+            )
+            .unwrap(),
+        )["id"]
+            .as_i64()
+            .unwrap();
+
+        let out = json(&upd_channel(&c, &format!(r#"{{"id": {ch}, "archived": true}}"#)).unwrap());
+        assert_eq!(out["archived"], true);
+        assert!(!json(&list_channels(&c).unwrap()).as_array().unwrap().iter().any(|x| x["id"] == ch));
+        assert!(create_task(
+            &c,
+            CreateTaskParams {
+                title: "u".into(),
+                date: None,
+                time: None,
+                estimated_minutes: None,
+                channel_id: Some(ch),
+                priority: None,
+                notes: None,
+            },
+        )
+        .is_err(), "no se clasifica con uno archivado");
+        assert_eq!(repo::get_task(&c, id).unwrap().unwrap().category_id, Some(ch));
+
+        // Se ve con include_archived, y se desarchiva.
+        let all = json(&list_contexts(&c, ListContextsParams { include_archived: Some(true) }).unwrap());
+        let ctx = all.as_array().unwrap().iter().find(|x| x["id"] == a).unwrap();
+        assert_eq!(ctx["channels"][0]["archived"], true);
+        upd_channel(&c, &format!(r#"{{"id": {ch}, "archived": false}}"#)).unwrap();
+        let t = json(&get_task(&c, TaskIdParams { id }).unwrap());
+        assert_eq!(t["channel"]["id"], ch, "la tarea recupera su channel");
+    }
+
+    #[test]
+    fn archivar_un_contexto_exige_que_no_tenga_channels_activos() {
+        let c = conn();
+        let a = new_context(&c, "A");
+        let ch = new_channel(&c, "hijo", a);
+
+        let err = upd_context(&c, &format!(r#"{{"id": {a}, "archived": true}}"#)).unwrap_err();
+        assert!(err.contains(&format!("id {ch}")), "{err}");
+        assert!(!repo::get_category(&c, a).unwrap().unwrap().archived);
+
+        upd_channel(&c, &format!(r#"{{"id": {ch}, "archived": true}}"#)).unwrap();
+        let out = json(&upd_context(&c, &format!(r#"{{"id": {a}, "archived": true}}"#)).unwrap());
+        assert_eq!(out["archived"], true);
+        assert!(!json(&list_contexts(&c, ListContextsParams::default()).unwrap())
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["id"] == a));
+
+        // Con el contexto archivado no entra nada nuevo, ni se desarchiva el hijo solo.
+        assert!(create_channel(&c, CreateChannelParams { name: "n".into(), context_id: a, color: None })
+            .unwrap_err()
+            .contains("archivado"));
+        assert!(upd_channel(&c, &format!(r#"{{"id": {ch}, "archived": false}}"#))
+            .unwrap_err()
+            .contains("archivado"));
+        // Pero sí rescatarlo a otro contexto activo.
+        let b = new_context(&c, "B");
+        let out = json(
+            &upd_channel(&c, &format!(r#"{{"id": {ch}, "archived": false, "context_id": {b}}}"#)).unwrap(),
+        );
+        assert_eq!(out["context"]["id"], b);
+        assert!(out.get("archived").is_none());
+    }
+
+    #[test]
+    fn editar_un_contexto_renombra_y_recolorea_solo_lo_que_viene() {
+        let c = conn();
+        let a = new_context(&c, "A");
+        new_context(&c, "B");
+        let out = json(&upd_context(&c, &format!(r#"{{"id": {a}, "color": "sky"}}"#)).unwrap());
+        assert_eq!((out["name"].as_str(), out["color"].as_str()), (Some("A"), Some("sky")));
+        let out = json(&upd_context(&c, &format!(r#"{{"id": {a}, "name": "Calidad técnica"}}"#)).unwrap());
+        assert_eq!((out["name"].as_str(), out["color"].as_str()), (Some("Calidad técnica"), Some("sky")));
+        assert!(upd_context(&c, &format!(r#"{{"id": {a}, "name": "b"}}"#)).is_err());
+        // Renombrarse a sí mismo con otras mayúsculas no choca consigo.
+        assert!(upd_context(&c, &format!(r#"{{"id": {a}, "name": "CALIDAD TÉCNICA"}}"#)).is_ok());
+        let ch = new_channel(&c, "hijo", a);
+        assert!(upd_context(&c, &format!(r#"{{"id": {ch}, "name": "Z"}}"#))
+            .unwrap_err()
+            .contains("no un contexto"));
+    }
+
+    #[test]
+    fn una_tarea_en_un_contexto_sin_channel_lo_trae_como_contexto() {
+        let c = conn();
+        let a = new_context(&c, "Personas");
+        let out = json(
+            &create_task(
+                &c,
+                CreateTaskParams {
+                    title: "1:1".into(),
+                    date: None,
+                    time: None,
+                    estimated_minutes: None,
+                    channel_id: Some(a),
+                    priority: None,
+                    notes: None,
+                },
+            )
+            .unwrap(),
+        );
+        assert_eq!(out["context"]["id"], a);
+        assert!(out["channel"].get("parent").is_none());
+        let backlog = json(&list_backlog(&c).unwrap());
+        assert_eq!(backlog[0]["context"]["name"], "Personas");
+        // Sin channel no hay contexto.
+        let id = create(&c, "suelta", None);
+        assert!(json(&get_task(&c, TaskIdParams { id }).unwrap()).get("context").is_none());
     }
 }
