@@ -125,6 +125,12 @@ se pruebe en memoria.
     se dibujan sin `#tag` hasta que se desarchiva. La app no tiene UI para
     desarchivar: solo `update_context` / `update_channel` con `archived: false`, tras
     verlo con `list_contexts` y `include_archived`.
+  - **Tampoco el channel por defecto de un feed de calendario** (contexto o
+    channel): el reconciler seguiría metiendo cada reunión nueva en algo que la app
+    no dibuja. Se rechaza nombrando el feed. **No se revisan** las reglas del
+    sugeridor (`suggest_channel_rules`) ni el channel de un objetivo: una regla que
+    apunta a uno archivado no lo encuentra entre las categorías y no propone nada,
+    y el reparto de horas de un objetivo crea sus tareas en ese channel, sin `#tag`.
   - **Un contexto con channels activos no se archiva**, ni un channel se desarchiva
     (o se crea) dentro de un contexto archivado: el hijo quedaría sin padre visible y
     `list_channels` lo mostraría como si fuera un contexto.

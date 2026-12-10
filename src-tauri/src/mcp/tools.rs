@@ -1016,6 +1016,22 @@ fn unique_name(
     }
 }
 
+/// Rechaza archivar una categoría que es el channel por defecto de un feed de
+/// calendario: el reconciler seguiría clasificando ahí cada reunión nueva.
+fn not_a_feed_default(conn: &Connection, cat: &Category) -> Result<(), String> {
+    let feeds = repo::feeds_with_default_category(conn, cat.id).map_err(db_err)?;
+    if feeds.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<String> = feeds.into_iter().map(|(_, n)| format!("«{n}»")).collect();
+    Err(format!(
+        "«{}» es el channel por defecto del calendario {}: sus reuniones nuevas seguirían \
+         cayendo ahí. Cámbialo en Configs → Calendarios antes de archivarlo.",
+        cat.name,
+        names.join(", ")
+    ))
+}
+
 /// Un contexto (categoría raíz), archivado o no.
 fn context(conn: &Connection, id: i64) -> Result<Category, String> {
     match repo::get_category(conn, id).map_err(db_err)? {
@@ -1131,6 +1147,7 @@ pub fn update_context(conn: &Connection, p: UpdateContextParams) -> ToolResult {
         unique_name(conn, None, n, Some(ctx.id))?;
     }
     if p.archived == Some(true) && !ctx.archived {
+        not_a_feed_default(conn, &ctx)?;
         let active: Vec<String> = repo::list_categories(conn)
             .map_err(db_err)?
             .into_iter()
@@ -1199,6 +1216,9 @@ pub fn update_channel(conn: &Connection, p: UpdateChannelParams) -> ToolResult {
                 parent.name
             ));
         }
+    }
+    if p.archived == Some(true) && !ch.archived {
+        not_a_feed_default(conn, &ch)?;
     }
     let final_name = name.clone().unwrap_or_else(|| ch.name.clone());
     if name.is_some() || target != current_parent {
@@ -2037,5 +2057,24 @@ mod tests {
         // Sin channel no hay contexto.
         let id = create(&c, "suelta", None);
         assert!(json(&get_task(&c, TaskIdParams { id }).unwrap()).get("context").is_none());
+    }
+
+    #[test]
+    fn no_se_archiva_el_channel_por_defecto_de_un_calendario() {
+        let c = conn();
+        let a = new_context(&c, "A");
+        let ch = new_channel(&c, "reuniones", a);
+        let b = new_context(&c, "B");
+        repo::create_calendar_feed(&c, "Trabajo", "https://x.test/a.ics", Some(ch), 15).unwrap();
+        repo::create_calendar_feed(&c, "Personal", "https://x.test/b.ics", Some(b), 15).unwrap();
+
+        let err = upd_channel(&c, &format!(r#"{{"id": {ch}, "archived": true}}"#)).unwrap_err();
+        assert!(err.contains("«Trabajo»"), "{err}");
+        assert!(!repo::get_category(&c, ch).unwrap().unwrap().archived);
+        // Un feed también puede apuntar a una raíz.
+        let err = upd_context(&c, &format!(r#"{{"id": {b}, "archived": true}}"#)).unwrap_err();
+        assert!(err.contains("«Personal»"), "{err}");
+        // Renombrarlo sí se puede.
+        assert!(upd_channel(&c, &format!(r#"{{"id": {ch}, "name": "meetings"}}"#)).is_ok());
     }
 }

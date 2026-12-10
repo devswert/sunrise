@@ -2553,6 +2553,17 @@ pub fn set_category_archived(conn: &Connection, id: i64, archived: bool) -> Resu
     Ok(())
 }
 
+/// Los feeds de calendario (id, nombre) cuyas reuniones nuevas nacen en esa
+/// categoría (`apply_default_channel`). Archivarla las mandaría a un channel que
+/// la app no dibuja, cada vez que sincroniza.
+pub fn feeds_with_default_category(conn: &Connection, id: i64) -> Result<Vec<(i64, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, name FROM calendar_feeds WHERE default_category_id = ?1 ORDER BY id",
+    )?;
+    let rows = stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect();
+    rows
+}
+
 /// Cambia de padre un channel y lo deja **al final** de los hijos del padre
 /// nuevo, con la misma cuenta que `create_category`. Mover al mismo padre no
 /// hace nada: no es una forma de reordenar.
