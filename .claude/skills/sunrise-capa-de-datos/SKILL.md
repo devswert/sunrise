@@ -44,6 +44,10 @@ directo. Cuatro consecuencias:
 - **Lo que escribe el MCP lo avisa `external.rs`, no un `bumpData()`**: la app se
   entera por `PRAGMA data_version`. Si agregas otra escritura desde fuera de la
   app, ya está cubierta.
+- **`categories.archived` tiene un solo escritor: el MCP** (`update_context` /
+  `update_channel`). `list_categories` filtra lo archivado; los joins del rollup
+  **no**, a propósito (el tiempo no desaparece), y el front lo dibuja "Sin nombre".
+  No "arregles" esa diferencia sin leer DECISIONES §11.
 
 ## Checklist para un comando nuevo
 

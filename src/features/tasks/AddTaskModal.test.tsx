@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { AddTaskModal } from "./AddTaskModal";
 import { ModalPresence } from "../../components/ModalPresence";
@@ -471,5 +471,50 @@ describe("AddTaskModal · la salida animada", () => {
     await waitFor(() => expect(useAppStore.getState().composeOpen).toBe(false));
     expect(document.querySelector(".modal-presence")).toHaveClass("is-leaving");
     await waitFor(() => expect(document.querySelector(".modal-presence")).toBeNull());
+  });
+});
+
+/**
+ * El MCP puede archivar el channel que está elegido con el modal abierto (§4.32).
+ * La lista se relee con `dataVersion`, y la selección no puede seguir apuntando a
+ * algo que ya no se ofrece: `create_task` de la app no valida el channel.
+ */
+describe("AddTaskModal · un channel que desaparece por fuera", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("suelta la selección y crea la tarea sin channel", async () => {
+    const user = userEvent.setup();
+    const cats = await api.listCategories();
+    const elegido = cats.find((c) => c.parentId !== null)!;
+    useAppStore.setState({ composeOpen: true, composeDefaults: { categoryId: elegido.id } });
+    const createTask = vi.spyOn(api, "createTask");
+    const list = vi.spyOn(api, "listCategories").mockResolvedValue(cats);
+    render(<AddTaskModal />);
+    await waitFor(() => expect(list).toHaveBeenCalled());
+
+    list.mockResolvedValue(cats.filter((c) => c.id !== elegido.id));
+    act(() => useAppStore.getState().markDataStale());
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+
+    await user.click(await screen.findByPlaceholderText("Descripción de la tarea…"));
+    await user.keyboard("Algo{Enter}");
+    await waitFor(() => expect(createTask).toHaveBeenCalled());
+    expect(createTask.mock.calls[0][0].categoryId).toBeNull();
+  });
+
+  it("sin cambios por fuera conserva el channel elegido", async () => {
+    const user = userEvent.setup();
+    const cats = await api.listCategories();
+    const elegido = cats.find((c) => c.parentId !== null)!;
+    useAppStore.setState({ composeOpen: true, composeDefaults: { categoryId: elegido.id } });
+    const createTask = vi.spyOn(api, "createTask");
+    render(<AddTaskModal />);
+
+    await user.click(await screen.findByPlaceholderText("Descripción de la tarea…"));
+    await user.keyboard("Algo{Enter}");
+    await waitFor(() => expect(createTask).toHaveBeenCalled());
+    expect(createTask.mock.calls[0][0].categoryId).toBe(elegido.id);
   });
 });

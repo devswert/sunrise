@@ -9,6 +9,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { api, isTauri } from "../../lib/ipc";
+import { useAppStore } from "../../lib/store";
 import { PALETTE } from "../../lib/palette";
 import type { AppUpdate, Category } from "../../lib/types";
 import { Popover } from "../../components/Popover";
@@ -828,9 +829,12 @@ function ChannelsCard() {
     setCategories(cats);
     setUsage(new Map(uso.map((u) => [u.categoryId, u.tasks])));
   }, []);
+  // Con `dataVersion`: un channel que crea, renombra o archiva el MCP (§4.32)
+  // tiene que aparecer acá sin reabrir Configs.
+  const dataVersion = useAppStore((s) => s.dataVersion);
   useEffect(() => {
     load();
-  }, [load]);
+  }, [load, dataVersion]);
 
   const parents = useMemo(() => categories.filter((c) => c.parentId === null), [categories]);
   const childrenOf = useCallback(
@@ -927,6 +931,11 @@ function ChannelsCard() {
                   )}
                   <ColorDot value={p.color} onChange={(color) => recolor(p, color)} />
                   <input
+                    /* La key lleva el nombre: el campo no es controlado, y un
+                     rename que llega por fuera (el MCP, con `dataVersion`) no
+                     movería un `defaultValue` ya tocado. El blur siguiente
+                     escribiría el nombre viejo encima del nuevo. */
+                    key={`${p.id}:${p.name}`}
                     className="set-row__input"
                     /* El nombre lleva el color de su canal, como el chip `#tag` de
                      las tarjetas: es la misma cosa nombrada en dos lugares, y con
@@ -989,6 +998,7 @@ function ChannelsCard() {
                       <input
                         className="set-row__input"
                         style={{ color: `var(--${ch.color}-ink)` }}
+                        key={`${ch.id}:${ch.name}`}
                         defaultValue={ch.name}
                         onBlur={(e) => {
                           const v = bareName(e.target.value);
@@ -1030,9 +1040,10 @@ function ChannelsCard() {
  */
 function CalendariosCard() {
   const [categories, setCategories] = useState<Category[]>([]);
+  const dataVersion = useAppStore((s) => s.dataVersion);
   useEffect(() => {
     api.listCategories().then(setCategories);
-  }, []);
+  }, [dataVersion]);
   return <FeedsCard categories={categories} />;
 }
 

@@ -1,6 +1,6 @@
 # §4.32 Servidor MCP para Claude Desktop
 
-Leer y crear tareas, y registrar tiempo, desde Claude Desktop, sin abrir la app y sin puertos.
+Leer y crear tareas, registrar tiempo y gestionar contextos y channels, desde Claude Desktop, sin abrir la app y sin puertos.
 
 Vuelve al [índice de SPECS](../SPECS.md). El porqué de cada decisión está en
 [DECISIONES §11](../DECISIONES.md).
@@ -75,6 +75,11 @@ se pruebe en memoria.
 | `list_backlog` | `list_backlog` | solo lectura |
 | `get_task` (`id`) | `get_live_task` | solo lectura |
 | `list_channels` | `list_categories` | solo lectura |
+| `list_contexts` (`include_archived`) | `list_categories_with_archived` | solo lectura |
+| `create_context` (`name`, `color`) | `create_category` sin padre | escribe, no destructiva, **no** idempotente (la segunda da error) |
+| `update_context` (`id`, `name`, `color`, `archived`) | `update_category` / `set_category_archived` | escribe, no destructiva, idempotente |
+| `create_channel` (`name`, `context_id`, `color`) | `create_category` con padre | escribe, no destructiva, **no** idempotente (la segunda da error) |
+| `update_channel` (`id`, `name`, `context_id`, `color`, `archived`) | `update_category` / `move_category` / `set_category_archived` | escribe, no destructiva, idempotente |
 | `create_task` | `create_task` | escribe, no destructiva |
 | `update_task` | `update_task` | escribe, no destructiva, idempotente |
 | `move_task` (`id`, `date` o null) | `move_task` con índice `i64::MAX` = al final | escribe, no destructiva, idempotente |
@@ -108,6 +113,42 @@ se pruebe en memoria.
   así), hora `HH:MM` (normalizada a dos dígitos), prioridad `P1`–`P5` en
   MAYÚSCULAS, estimado de 1 a 1440 minutos, título no vacío y de hasta 300
   caracteres, channel existente, rango de hasta 62 días. Un rechazo no escribe nada.
+- **Contextos y channels** son la misma tabla de dos niveles (§3.3): el contexto es
+  la raíz, el channel su hijo. **Una tarea no tiene contexto propio**: lleva un solo
+  `category_id`, y su contexto se deriva (`parent_id ?? id`). Por eso la vista de la
+  tarea trae `context` de solo lectura y no hay `context_id` en `create_task` ni en
+  `update_task`: escribirlo sería cambiarle el channel. Para dejar una tarea en un
+  contexto sin channel se usa el id del contexto como `channel_id`, como en la app.
+  - **No se borran desde el MCP: se archivan** (`archived`), y la columna que la app
+    nunca escribía ahora sí se usa. Lo archivado sale de `list_categories`, así que
+    desaparece de la app y de los pickers; **las tareas conservan su `category_id`** y
+    se dibujan sin `#tag` hasta que se desarchiva. La app no tiene UI para
+    desarchivar: solo `update_context` / `update_channel` con `archived: false`, tras
+    verlo con `list_contexts` y `include_archived`.
+  - **Tampoco el channel por defecto de un feed de calendario** (contexto o
+    channel): el reconciler seguiría metiendo cada reunión nueva en algo que la app
+    no dibuja. Se rechaza nombrando el feed. **No se revisan** las reglas del
+    sugeridor (`suggest_channel_rules`) ni el channel de un objetivo: una regla que
+    apunta a uno archivado no lo encuentra entre las categorías y no propone nada,
+    y el reparto de horas de un objetivo crea sus tareas en ese channel, sin `#tag`.
+  - **Un contexto con channels activos no se archiva**, ni un channel se desarchiva
+    (o se crea) dentro de un contexto archivado: el hijo quedaría sin padre visible y
+    `list_channels` lo mostraría como si fuera un contexto.
+  - **Nombres únicos entre hermanos**, sin distinguir mayúsculas y contando los
+    archivados; el error trae el id existente. Las skills que crean channels en cada
+    corrida no pueden ir llenando la lista de duplicados.
+  - **`update_channel` con `context_id` lo mueve con sus tareas**, al final de los
+    channels del destino. Solo entre contextos activos, y solo channels: un contexto
+    no se vuelve hijo (serían tres niveles).
+  - **El color se valida contra la paleta** (`PALETTE` en `tools.rs`, espejo de
+    `src/lib/palette.ts`, atado por un test que lee ese archivo). Sin color, un
+    contexto nace `lavender` (como la fila de alta de Configs) y un channel hereda el
+    de su contexto. El nombre va sin `#`, no vacío y de hasta 60 caracteres.
+  - Validación y escritura van en una sola transacción.
+  - **Ojo con Configs**: no ve los channels archivados. Un contexto que solo tiene
+    hijos archivados se ve "sin canales" y se borra con un click, y el `CASCADE` se
+    lleva los archivados y deja sus tareas en `NULL`. Archivar protege del agente,
+    no de un borrado a mano en Configs.
 - **Los errores vuelven como resultado de la tool** (`isError: true`) con texto en
   español, no como error de protocolo: así el modelo puede explicarle al usuario
   qué hacer.
@@ -201,6 +242,11 @@ escribe la app no lo mueve y no hay eco posible. Al cambiar emite
 `sunrise://data-changed`; `useExternalChanges` (en `Shell`) llama
 `markDataStale()`. Restaurar un respaldo cambia la conexión y da un aviso de más,
 inofensivo. Detalle del canal en [§5](sincronizacion.md).
+
+**Los channels**: todo lo que lista categorías relee con `dataVersion`, también
+Configs (Canales y Calendarios), el sugeridor y el modal de crear, que antes
+cargaban una vez al montar. Sin eso, un contexto o channel creado, renombrado o
+archivado por el MCP no aparecía hasta reabrir la vista.
 
 **El timer** (#23): el aviso llega a las **dos ventanas** y cada una lo escucha —
 `main` desde `Shell`, el taxímetro desde su raíz (`TimerRoot`, montado por `timer.tsx`)—,

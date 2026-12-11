@@ -60,6 +60,12 @@ Tooling, Docs, Projects, Selfcare, Issues, Meetings); con `parent_id` ⇒ **chan
 (el `#tag` de las cards). Una tarea apunta a cualquiera de los dos niveles, así
 que para agrupar por contexto se resuelve `parentId ?? id`.
 
+**`archived` solo lo escribe el MCP** (`update_context` / `update_channel`, §4.32):
+Configs borra, no archiva. Una categoría archivada sale de `list_categories` —y con
+eso de toda la app— pero sus tareas la conservan en `category_id`, así que
+desarchivarla les devuelve el channel. Un contexto con channels activos no se
+archiva.
+
 **Un objetivo también apunta a un channel** (`objectives.category_id`, migración
 13) y es la **misma** tabla: no hay channels especiales de objetivos. La tarea que
 crea el reparto de horas nace con el del objetivo, que es lo que evita que un

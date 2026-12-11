@@ -1424,6 +1424,34 @@ nadie.
 trabajar que el reconciler elimina por su cuenta siguen saliendo directo: esas las
 decidió el calendario, y si vuelven, el calendario las vuelve a crear.
 
+### Contextos y channels por MCP
+
+**Archivar, no borrar.** Borrar un contexto en Configs se lleva sus channels por el
+`CASCADE` y deja las tareas en `NULL`: un agente que se equivoca de id perdería la
+clasificación de meses sin forma de volver. Archivar usa la columna `archived`, que
+existía desde la migración 1 sin escritor, y desarchivar devuelve todo. El precio:
+los rollups siguen resolviendo el contexto de una categoría archivada (no filtran
+`archived`), y el donut la dibuja como "Sin nombre". Se dejó así: el tiempo
+trabajado no puede desaparecer de una semana porque se archivó su channel.
+
+**Sin `context_id` en las tareas.** Una tarea tiene un solo `category_id` y el
+contexto se deriva (`parent_id ?? id`). Exponerlo como escribible obligaba a
+decidir qué pasa con el channel al cambiarlo (¿se borra? ¿se rechaza?), y
+cualquiera de las dos sorprende. La vista lo trae de solo lectura. Clasificar por un
+segundo eje (frente, OKR) se decidió resolverlo **fuera** de sunrise: el sistema que
+planifica guarda qué contextos y channels aplican a cada objetivo.
+
+**Nombres únicos contando los archivados.** Las skills que crean channels corren
+cada semana; sin la regla irían llenando la lista de duplicados, y un archivado con
+el mismo nombre volvería al desarchivarlo. El error trae el id existente para que
+el agente lo reuse. Configs no aplica la regla: es un usuario mirando la lista.
+
+**Lo que no se revisa al archivar**: las reglas del sugeridor y el channel de un
+objetivo. Una regla que apunta a uno archivado no lo encuentra y no propone nada,
+y el reparto de horas crea sus tareas sin `#tag`; ninguna de las dos escribe en
+silencio cada quince minutos, que es lo que sí hace el default de un feed y por eso
+ese se rechaza.
+
 ## 12. Lo que falta vive en GitHub, no en el repo
 
 **`docs/ROADMAP.md` se reemplazó por el [Project 3](https://github.com/users/devswert/projects/3)**

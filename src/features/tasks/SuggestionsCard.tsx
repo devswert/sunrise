@@ -6,6 +6,7 @@ import { PLAIN_INPUT } from "../../components/plainInput";
 import { TIME_PRESETS, formatMinutes } from "../../lib/capacity";
 import { SettingKey, useSettingsStore } from "../../lib/settings";
 import { api } from "../../lib/ipc";
+import { useAppStore } from "../../lib/store";
 import type { Category } from "../../lib/types";
 import { sectionIcon } from "../settings/secciones";
 import { channelOptions } from "./channelOptions";
@@ -69,9 +70,10 @@ export function SuggestionsCard() {
    */
   const [newRow, setNewRow] = useState<number | null>(null);
 
+  const dataVersion = useAppStore((s) => s.dataVersion);
   useEffect(() => {
     api.listCategories().then(setCategories);
-  }, []);
+  }, [dataVersion]);
 
   // Se siembra **una vez**, cuando los ajustes terminaron de cargar. De ahí en
   // más la verdad es lo que está en pantalla: releer el ajuste en cada cambio
