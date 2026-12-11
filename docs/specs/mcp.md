@@ -239,6 +239,11 @@ escribe la app no lo mueve y no hay eco posible. Al cambiar emite
 `markDataStale()`. Restaurar un respaldo cambia la conexión y da un aviso de más,
 inofensivo. Detalle del canal en [§5](sincronizacion.md).
 
+**Los channels**: todo lo que lista categorías relee con `dataVersion`, también
+Configs (Canales y Calendarios), el sugeridor y el modal de crear, que antes
+cargaban una vez al montar. Sin eso, un contexto o channel creado, renombrado o
+archivado por el MCP no aparecía hasta reabrir la vista.
+
 **El timer** (#23): el aviso llega a las **dos ventanas** y cada una lo escucha —
 `main` desde `Shell`, el taxímetro desde su raíz (`TimerRoot`, montado por `timer.tsx`)—,
 porque cada una tiene su propio store. En las dos, `dataVersion` vuelve a correr

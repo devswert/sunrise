@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { SettingsView } from "./SettingsView";
 import { visibleTabs } from "./secciones";
 import { api } from "../../lib/ipc";
 import { latestVersion } from "../../lib/changelog";
 import { useUpdateStore } from "../updates/updateStore";
+import { useAppStore } from "../../lib/store";
 import {
   SettingKey,
   collapsedWeekdays,
@@ -460,6 +461,30 @@ describe("SettingsView · canales plegados", () => {
     expect(await screen.findByDisplayValue("suelto")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Abrir suelto" })).not.toBeInTheDocument();
     expect(screen.getByText("3 tareas")).toBeInTheDocument();
+  });
+});
+
+/**
+ * El MCP crea, renombra y archiva contextos y canales desde otro proceso (§4.32).
+ * La app se entera por `dataVersion`, y la sección tiene que releer con él: antes
+ * cargaba una sola vez y un canal nuevo no aparecía hasta reabrir Configs.
+ */
+describe("SettingsView · canales que cambian por fuera", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("un contexto creado por el MCP aparece sin reabrir Configs", async () => {
+    render(<SettingsView />);
+    expect(await screen.findByDisplayValue("Thinking")).toBeInTheDocument();
+    expect(screen.queryByDisplayValue("Roadmap")).not.toBeInTheDocument();
+
+    // Escribe directo, como el otro proceso: sin pasar por la UI.
+    await api.createCategory(null, "Roadmap", "mint");
+    expect(screen.queryByDisplayValue("Roadmap")).not.toBeInTheDocument();
+
+    act(() => useAppStore.getState().markDataStale());
+    expect(await screen.findByDisplayValue("Roadmap")).toBeInTheDocument();
   });
 });
 

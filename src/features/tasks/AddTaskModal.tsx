@@ -91,9 +91,14 @@ export function AddTaskModal() {
 
   useEffect(() => {
     inputRef.current?.focus();
-    api.listCategories().then(setCategories);
     api.listObjectives(isoWeekId(new Date())).then(setObjectives);
   }, []);
+  // Los channels se releen con `dataVersion`: el MCP puede crear uno con el modal
+  // abierto, y el picker no tiene por qué esperar a que se cierre.
+  const dataVersion = useAppStore((s) => s.dataVersion);
+  useEffect(() => {
+    api.listCategories().then(setCategories);
+  }, [dataVersion]);
 
   // El alto sigue al texto. Igual que en `TaskModal`: `auto` antes de medir o
   // el `scrollHeight` queda clavado en el alto anterior y el campo no achica; el

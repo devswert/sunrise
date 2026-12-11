@@ -9,6 +9,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { api, isTauri } from "../../lib/ipc";
+import { useAppStore } from "../../lib/store";
 import { PALETTE } from "../../lib/palette";
 import type { AppUpdate, Category } from "../../lib/types";
 import { Popover } from "../../components/Popover";
@@ -828,9 +829,12 @@ function ChannelsCard() {
     setCategories(cats);
     setUsage(new Map(uso.map((u) => [u.categoryId, u.tasks])));
   }, []);
+  // Con `dataVersion`: un channel que crea, renombra o archiva el MCP (§4.32)
+  // tiene que aparecer acá sin reabrir Configs.
+  const dataVersion = useAppStore((s) => s.dataVersion);
   useEffect(() => {
     load();
-  }, [load]);
+  }, [load, dataVersion]);
 
   const parents = useMemo(() => categories.filter((c) => c.parentId === null), [categories]);
   const childrenOf = useCallback(
@@ -1030,9 +1034,10 @@ function ChannelsCard() {
  */
 function CalendariosCard() {
   const [categories, setCategories] = useState<Category[]>([]);
+  const dataVersion = useAppStore((s) => s.dataVersion);
   useEffect(() => {
     api.listCategories().then(setCategories);
-  }, []);
+  }, [dataVersion]);
   return <FeedsCard categories={categories} />;
 }
 
