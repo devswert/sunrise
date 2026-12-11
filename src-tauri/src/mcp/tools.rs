@@ -1102,7 +1102,9 @@ fn context_result(conn: &Connection, id: i64) -> ToolResult {
         .iter()
         .find(|c| c.id == id)
         .ok_or_else(|| format!("No existe un contexto con id {id}."))?;
-    to_json(&context_view(ctx, &all, ctx.archived))
+    // Con los archivados siempre: desarchivar un contexto devolvería `channels: []`
+    // y el agente lo leería vacío.
+    to_json(&context_view(ctx, &all, true))
 }
 
 fn channel_result(conn: &Connection, id: i64) -> ToolResult {
@@ -1123,14 +1125,21 @@ fn channel_result(conn: &Connection, id: i64) -> ToolResult {
 /// Valida y escribe en una sola transacción: lo que se chequea (nombres, hijos
 /// activos, feeds) no puede cambiar entre el chequeo y la escritura, y un error a
 /// mitad no deja medio cambio.
+///
+/// **`BEGIN IMMEDIATE`, no diferida**, por lo mismo que `repo::atomically`
+/// (DECISIONES, escrituras del timer): la app es otro proceso en WAL, y una
+/// transacción que lee y después escribe falla con `SQLITE_BUSY_SNAPSHOT` si la
+/// app confirmó en el medio, que el `busy_timeout` no reintenta.
 fn in_transaction(
     conn: &Connection,
     f: impl FnOnce(&Connection) -> Result<i64, String>,
 ) -> Result<i64, String> {
-    let tx = conn.unchecked_transaction().map_err(db_err)?;
-    let id = f(&tx)?;
-    tx.commit().map_err(db_err)?;
-    Ok(id)
+    conn.execute_batch("BEGIN IMMEDIATE").map_err(db_err)?;
+    let result = f(conn).and_then(|id| conn.execute_batch("COMMIT").map(|_| id).map_err(db_err));
+    if result.is_err() {
+        let _ = conn.execute_batch("ROLLBACK");
+    }
+    result
 }
 
 /// Los contextos con sus channels, en el orden de Configs.
@@ -2121,5 +2130,22 @@ mod tests {
         let err = create_channel(&c, CreateChannelParams { name: "Foo".into(), context_id: a, color: None })
             .unwrap_err();
         assert!(err.contains("#foo"), "{err}");
+    }
+
+    #[test]
+    fn un_rechazo_no_deja_una_transaccion_abierta() {
+        let c = conn();
+        let a = new_context(&c, "A");
+        new_channel(&c, "hijo", a);
+        assert!(upd_context(&c, &format!(r#"{{"id": {a}, "archived": true}}"#)).is_err());
+        assert!(c.is_autocommit(), "el rechazo hizo ROLLBACK");
+        // Y desarchivar un contexto devuelve también sus hijos archivados.
+        let b = new_context(&c, "B");
+        let ch = new_channel(&c, "viejo", b);
+        upd_channel(&c, &format!(r#"{{"id": {ch}, "archived": true}}"#)).unwrap();
+        upd_context(&c, &format!(r#"{{"id": {b}, "archived": true}}"#)).unwrap();
+        let out = json(&upd_context(&c, &format!(r#"{{"id": {b}, "archived": false}}"#)).unwrap());
+        assert_eq!(out["channels"][0]["archived"], true);
+        assert!(c.is_autocommit());
     }
 }

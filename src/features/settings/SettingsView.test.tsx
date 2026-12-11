@@ -501,14 +501,19 @@ describe("SettingsView · canales que cambian por fuera", () => {
     await userEvent.tab();
 
     await api.updateCategory(thinking.id, "Pensar", thinking.color);
-    act(() => useAppStore.getState().markDataStale());
-    const renamed = await screen.findByDisplayValue("Pensar");
+    try {
+      act(() => useAppStore.getState().markDataStale());
+      const renamed = await screen.findByDisplayValue("Pensar");
 
-    const update = vi.spyOn(api, "updateCategory");
-    await userEvent.click(renamed);
-    await userEvent.tab();
-    expect(update).not.toHaveBeenCalled();
-    await api.updateCategory(thinking.id, "Thinking", thinking.color);
+      const update = vi.spyOn(api, "updateCategory");
+      await userEvent.click(renamed);
+      await userEvent.tab();
+      expect(update).not.toHaveBeenCalled();
+    } finally {
+      // El mock es compartido: un fallo acá no puede dejar "Pensar" para los demás.
+      vi.restoreAllMocks();
+      await api.updateCategory(thinking.id, "Thinking", thinking.color);
+    }
   });
 });
 
