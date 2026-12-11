@@ -15,6 +15,30 @@ El formato lo mantiene la skill `sunrise-release`, que además sube la versión 
 los tres archivos y crea el tag. Hay un test que se pone rojo si la versión de
 `package.json` no tiene sección acá.
 
+## v0.13.0 — 2026-12-11
+
+Ahora puedes pedirle a Claude que ordene tus contextos y canales: crearlos,
+renombrarlos, mover un canal a otro contexto o archivar los que ya no usas, sin
+perder la clasificación de tus tareas. Lo que cambie Claude aparece al tiro en la
+app, también en Configs, sin reiniciarla.
+
+### Detalle
+
+- Tools nuevas del servidor MCP: `list_contexts`, `create_context`,
+  `update_context`, `create_channel` y `update_channel`. No borran: archivan, y
+  desarchivar le devuelve el canal a sus tareas (#48)
+- Lo archivado desaparece de la app y sus tareas se ven sin `#tag` mientras tanto.
+  La app no tiene botón para desarchivar: se le pide a Claude (#48)
+- No se archiva un contexto con canales activos ni el canal por defecto de un
+  calendario (#48)
+- Los nombres no se repiten entre hermanos, contando los archivados (#48)
+- Ojo: un contexto que solo tiene canales archivados se ve "sin canales" en
+  Configs, y borrarlo ahí se lleva esos canales y deja sus tareas sin canal (#48)
+- Las tareas que lee Claude traen su contexto, derivado de su canal (#48)
+- Configs (Canales y Calendarios), el sugeridor y el modal de crear releen los
+  canales cuando cambian por fuera; un renombre hecho por Claude ya no se deshace
+  al salir del campo (#48)
+
 ## v0.12.1 — 2026-11-25
 
 Si sunrise se actualiza mientras Claude Desktop lo tiene conectado, Claude ya no
