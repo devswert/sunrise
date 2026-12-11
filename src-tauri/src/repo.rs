@@ -7477,4 +7477,48 @@ mod tests {
         import_events(&c, f.id, &[event("a@x", "Daily movida", "2099-08-10")], None).unwrap();
         assert_eq!(list_tasks_for_date(&c, "2099-08-10").unwrap()[0].title, "Daily movida");
     }
+
+    #[test]
+    fn archivar_saca_de_list_categories_pero_no_de_la_lista_completa() {
+        let c = conn();
+        let ctx = create_category(&c, None, "Ctx", "sky").unwrap();
+        let ch = create_category(&c, Some(ctx.id), "Ch", "sky").unwrap();
+        set_category_archived(&c, ch.id, true).unwrap();
+        assert!(!list_categories(&c).unwrap().iter().any(|x| x.id == ch.id));
+        let all = list_categories_with_archived(&c).unwrap();
+        assert!(all.iter().any(|x| x.id == ch.id && x.archived));
+        assert!(get_category(&c, ch.id).unwrap().unwrap().archived);
+        set_category_archived(&c, ch.id, false).unwrap();
+        assert!(list_categories(&c).unwrap().iter().any(|x| x.id == ch.id));
+        assert!(get_category(&c, 9999).unwrap().is_none());
+    }
+
+    #[test]
+    fn mover_un_channel_lo_deja_al_final_contando_los_archivados() {
+        let c = conn();
+        let a = create_category(&c, None, "A", "sky").unwrap();
+        let b = create_category(&c, None, "B", "sky").unwrap();
+        let viejo = create_category(&c, Some(b.id), "viejo", "sky").unwrap();
+        set_category_archived(&c, viejo.id, true).unwrap();
+        let ch = create_category(&c, Some(a.id), "ch", "sky").unwrap();
+
+        move_category(&c, ch.id, Some(b.id)).unwrap();
+        let moved = get_category(&c, ch.id).unwrap().unwrap();
+        assert_eq!(moved.parent_id, Some(b.id));
+        assert!(moved.position > viejo.position, "el archivado también ocupa su lugar");
+
+        // Al mismo padre no hace nada: no es una forma de reordenar.
+        move_category(&c, ch.id, Some(b.id)).unwrap();
+        assert_eq!(get_category(&c, ch.id).unwrap().unwrap().position, moved.position);
+    }
+
+    #[test]
+    fn los_feeds_que_usan_una_categoria_por_defecto() {
+        let c = conn();
+        let ch = create_category(&c, None, "Reuniones", "sky").unwrap();
+        create_calendar_feed(&c, "Trabajo", "https://x.test/a.ics", Some(ch.id), 15).unwrap();
+        create_calendar_feed(&c, "Otro", "https://x.test/b.ics", None, 15).unwrap();
+        let feeds = feeds_with_default_category(&c, ch.id).unwrap();
+        assert_eq!(feeds.iter().map(|f| f.1.as_str()).collect::<Vec<_>>(), ["Trabajo"]);
+    }
 }

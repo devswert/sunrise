@@ -990,6 +990,12 @@ fn color(raw: &str) -> Result<String, String> {
     }
 }
 
+/// El nombre como se compara: sin los `#` del comienzo (los viejos quedaron
+/// guardados con ellos, #9) y sin distinguir mayúsculas.
+fn bare(name: &str) -> String {
+    name.trim().trim_start_matches('#').trim().to_lowercase()
+}
+
 /// Rechaza un nombre que ya usa un hermano (mismo padre), sin distinguir
 /// mayúsculas y **contando los archivados**: las skills que crean channels en
 /// cada corrida no pueden ir llenando la lista de duplicados. El error trae el
@@ -1004,7 +1010,7 @@ fn unique_name(
     let clash = all.iter().find(|c| {
         c.parent_id == parent_id
             && Some(c.id) != except
-            && c.name.to_lowercase() == name.to_lowercase()
+            && bare(&c.name) == bare(name)
     });
     match clash {
         None => Ok(()),
@@ -1114,6 +1120,19 @@ fn channel_result(conn: &Connection, id: i64) -> ToolResult {
     })
 }
 
+/// Valida y escribe en una sola transacción: lo que se chequea (nombres, hijos
+/// activos, feeds) no puede cambiar entre el chequeo y la escritura, y un error a
+/// mitad no deja medio cambio.
+fn in_transaction(
+    conn: &Connection,
+    f: impl FnOnce(&Connection) -> Result<i64, String>,
+) -> Result<i64, String> {
+    let tx = conn.unchecked_transaction().map_err(db_err)?;
+    let id = f(&tx)?;
+    tx.commit().map_err(db_err)?;
+    Ok(id)
+}
+
 /// Los contextos con sus channels, en el orden de Configs.
 pub fn list_contexts(conn: &Connection, p: ListContextsParams) -> ToolResult {
     let include_archived = p.include_archived.unwrap_or(false);
@@ -1127,6 +1146,10 @@ pub fn list_contexts(conn: &Connection, p: ListContextsParams) -> ToolResult {
 }
 
 pub fn create_context(conn: &Connection, p: CreateContextParams) -> ToolResult {
+    in_transaction(conn, |tx| create_context_in(tx, p)).and_then(|id| context_result(conn, id))
+}
+
+fn create_context_in(conn: &Connection, p: CreateContextParams) -> Result<i64, String> {
     let name = category_name(&p.name)?;
     let color = match p.color.as_deref() {
         Some(c) => color(c)?,
@@ -1134,12 +1157,16 @@ pub fn create_context(conn: &Connection, p: CreateContextParams) -> ToolResult {
     };
     unique_name(conn, None, &name, None)?;
     let created = repo::create_category(conn, None, &name, &color).map_err(db_err)?;
-    context_result(conn, created.id)
+    Ok(created.id)
 }
 
 /// Renombra, recolorea, archiva o desarchiva un contexto. Todo se valida antes de
 /// escribir nada: un rechazo no deja un cambio a medias.
 pub fn update_context(conn: &Connection, p: UpdateContextParams) -> ToolResult {
+    in_transaction(conn, |tx| update_context_in(tx, p)).and_then(|id| context_result(conn, id))
+}
+
+fn update_context_in(conn: &Connection, p: UpdateContextParams) -> Result<i64, String> {
     let ctx = context(conn, p.id)?;
     let name = p.name.as_deref().map(category_name).transpose()?;
     let color = p.color.as_deref().map(color).transpose()?;
@@ -1163,11 +1190,9 @@ pub fn update_context(conn: &Connection, p: UpdateContextParams) -> ToolResult {
             ));
         }
     }
-    // Las escrituras van juntas: un error de la base a mitad no deja medio cambio.
-    let tx = conn.unchecked_transaction().map_err(db_err)?;
     if name.is_some() || color.is_some() {
         repo::update_category(
-            &tx,
+            conn,
             ctx.id,
             name.as_deref().unwrap_or(&ctx.name),
             color.as_deref().unwrap_or(&ctx.color),
@@ -1175,13 +1200,16 @@ pub fn update_context(conn: &Connection, p: UpdateContextParams) -> ToolResult {
         .map_err(db_err)?;
     }
     if let Some(a) = p.archived {
-        repo::set_category_archived(&tx, ctx.id, a).map_err(db_err)?;
+        repo::set_category_archived(conn, ctx.id, a).map_err(db_err)?;
     }
-    tx.commit().map_err(db_err)?;
-    context_result(conn, ctx.id)
+    Ok(ctx.id)
 }
 
 pub fn create_channel(conn: &Connection, p: CreateChannelParams) -> ToolResult {
+    in_transaction(conn, |tx| create_channel_in(tx, p)).and_then(|id| channel_result(conn, id))
+}
+
+fn create_channel_in(conn: &Connection, p: CreateChannelParams) -> Result<i64, String> {
     let name = category_name(&p.name)?;
     let parent = active_context(conn, p.context_id)?;
     let color = match p.color.as_deref() {
@@ -1190,12 +1218,16 @@ pub fn create_channel(conn: &Connection, p: CreateChannelParams) -> ToolResult {
     };
     unique_name(conn, Some(parent.id), &name, None)?;
     let created = repo::create_category(conn, Some(parent.id), &name, &color).map_err(db_err)?;
-    channel_result(conn, created.id)
+    Ok(created.id)
 }
 
 /// Renombra, recolorea, mueve de contexto, archiva o desarchiva un channel. Igual
 /// que `update_context`, valida todo antes de escribir.
 pub fn update_channel(conn: &Connection, p: UpdateChannelParams) -> ToolResult {
+    in_transaction(conn, |tx| update_channel_in(tx, p)).and_then(|id| channel_result(conn, id))
+}
+
+fn update_channel_in(conn: &Connection, p: UpdateChannelParams) -> Result<i64, String> {
     let ch = child_channel(conn, p.id)?;
     let current_parent = ch.parent_id.unwrap_or(ch.id);
     let name = p.name.as_deref().map(category_name).transpose()?;
@@ -1225,10 +1257,9 @@ pub fn update_channel(conn: &Connection, p: UpdateChannelParams) -> ToolResult {
         unique_name(conn, Some(target), &final_name, Some(ch.id))?;
     }
 
-    let tx = conn.unchecked_transaction().map_err(db_err)?;
     if name.is_some() || color.is_some() {
         repo::update_category(
-            &tx,
+            conn,
             ch.id,
             &final_name,
             color.as_deref().unwrap_or(&ch.color),
@@ -1236,13 +1267,12 @@ pub fn update_channel(conn: &Connection, p: UpdateChannelParams) -> ToolResult {
         .map_err(db_err)?;
     }
     if target != current_parent {
-        repo::move_category(&tx, ch.id, Some(target)).map_err(db_err)?;
+        repo::move_category(conn, ch.id, Some(target)).map_err(db_err)?;
     }
     if let Some(a) = p.archived {
-        repo::set_category_archived(&tx, ch.id, a).map_err(db_err)?;
+        repo::set_category_archived(conn, ch.id, a).map_err(db_err)?;
     }
-    tx.commit().map_err(db_err)?;
-    channel_result(conn, ch.id)
+    Ok(ch.id)
 }
 
 #[cfg(test)]
@@ -2076,5 +2106,20 @@ mod tests {
         assert!(err.contains("«Personal»"), "{err}");
         // Renombrarlo sí se puede.
         assert!(upd_channel(&c, &format!(r#"{{"id": {ch}, "name": "meetings"}}"#)).is_ok());
+    }
+
+    #[test]
+    fn un_nombre_viejo_con_numeral_tambien_choca() {
+        let c = conn();
+        let a = new_context(&c, "A");
+        // Así quedaron algunos antes de #9: con el `#` guardado.
+        c.execute(
+            "INSERT INTO categories (parent_id, name, color, position) VALUES (?1, '#foo', 'sky', 9)",
+            [a],
+        )
+        .unwrap();
+        let err = create_channel(&c, CreateChannelParams { name: "Foo".into(), context_id: a, color: None })
+            .unwrap_err();
+        assert!(err.contains("#foo"), "{err}");
     }
 }

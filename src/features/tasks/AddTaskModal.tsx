@@ -97,7 +97,12 @@ export function AddTaskModal() {
   // abierto, y el picker no tiene por qué esperar a que se cierre.
   const dataVersion = useAppStore((s) => s.dataVersion);
   useEffect(() => {
-    api.listCategories().then(setCategories);
+    api.listCategories().then((cats) => {
+      setCategories(cats);
+      // Si el channel elegido se archivó por fuera, la selección no puede
+      // quedar apuntando a algo que ya no se ofrece.
+      setCategoryId((id) => (id != null && !cats.some((c) => c.id === id) ? null : id));
+    });
   }, [dataVersion]);
 
   // El alto sigue al texto. Igual que en `TaskModal`: `auto` antes de medir o

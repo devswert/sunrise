@@ -486,6 +486,30 @@ describe("SettingsView · canales que cambian por fuera", () => {
     act(() => useAppStore.getState().markDataStale());
     expect(await screen.findByDisplayValue("Roadmap")).toBeInTheDocument();
   });
+
+  /**
+   * El campo del nombre no es controlado: sin remontarlo, un rename del MCP no
+   * movía lo que ya se había tocado, y el blur siguiente escribía el nombre viejo
+   * encima del nuevo.
+   */
+  it("un rename del MCP se ve y el blur siguiente no lo deshace", async () => {
+    const cats = await api.listCategories();
+    const thinking = cats.find((c) => c.name === "Thinking")!;
+    render(<SettingsView />);
+    const input = await screen.findByDisplayValue("Thinking");
+    await userEvent.click(input);
+    await userEvent.tab();
+
+    await api.updateCategory(thinking.id, "Pensar", thinking.color);
+    act(() => useAppStore.getState().markDataStale());
+    const renamed = await screen.findByDisplayValue("Pensar");
+
+    const update = vi.spyOn(api, "updateCategory");
+    await userEvent.click(renamed);
+    await userEvent.tab();
+    expect(update).not.toHaveBeenCalled();
+    await api.updateCategory(thinking.id, "Thinking", thinking.color);
+  });
 });
 
 /**

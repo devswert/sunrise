@@ -1,6 +1,6 @@
 # §4.32 Servidor MCP para Claude Desktop
 
-Leer y crear tareas, y registrar tiempo, desde Claude Desktop, sin abrir la app y sin puertos.
+Leer y crear tareas, registrar tiempo y gestionar contextos y channels, desde Claude Desktop, sin abrir la app y sin puertos.
 
 Vuelve al [índice de SPECS](../SPECS.md). El porqué de cada decisión está en
 [DECISIONES §11](../DECISIONES.md).
@@ -144,7 +144,11 @@ se pruebe en memoria.
     `src/lib/palette.ts`, atado por un test que lee ese archivo). Sin color, un
     contexto nace `lavender` (como la fila de alta de Configs) y un channel hereda el
     de su contexto. El nombre va sin `#`, no vacío y de hasta 60 caracteres.
-  - Las ediciones validan todo antes de escribir y escriben en una transacción.
+  - Validación y escritura van en una sola transacción.
+  - **Ojo con Configs**: no ve los channels archivados. Un contexto que solo tiene
+    hijos archivados se ve "sin canales" y se borra con un click, y el `CASCADE` se
+    lleva los archivados y deja sus tareas en `NULL`. Archivar protege del agente,
+    no de un borrado a mano en Configs.
 - **Los errores vuelven como resultado de la tool** (`isError: true`) con texto en
   español, no como error de protocolo: así el modelo puede explicarle al usuario
   qué hacer.
